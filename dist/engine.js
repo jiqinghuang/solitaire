@@ -36,14 +36,6 @@
             return a.index === b.index;
         return true;
     }
-    function locationText(loc) {
-        switch (loc.kind) {
-            case 'stock': return '牌库';
-            case 'waste': return '废牌堆';
-            case 'foundation': return '收牌区';
-            case 'tableau': return '第 ' + (loc.index + 1) + ' 列';
-        }
-    }
     const defaultClock = typeof performance !== 'undefined' && typeof performance.now === 'function'
         ? () => performance.now()
         : () => Date.now();
@@ -360,66 +352,8 @@
             this._endedAt = rec.endedAt;
             return true;
         }
-        /* ---- 提示 ---- */
-        hint() {
-            if (this._phase === 'won')
-                return null;
-            const candidates = [];
-            const add = (from, count, to, text, score) => {
-                if (this.canMove(from, count, to))
-                    candidates.push({ from, count, to, text, score });
-            };
-            const cardText = (c) => suitLabel(c.suit) + rankLabel(c.rank);
-            // 收牌区优先：废牌堆 → 牌阵
-            const wasteTop = this.topCard({ kind: 'waste' });
-            if (wasteTop) {
-                add({ kind: 'waste' }, 1, { kind: 'foundation', suit: wasteTop.suit }, '把 ' + cardText(wasteTop) + ' 移到收牌区', 100);
-                for (let t = 0; t < 7; t++) {
-                    add({ kind: 'waste' }, 1, { kind: 'tableau', index: t }, '把 ' + cardText(wasteTop) + ' 移到第 ' + (t + 1) + ' 列', 60);
-                }
-            }
-            for (let i = 0; i < 7; i++) {
-                const pile = this.tableau[i];
-                if (!pile.length)
-                    continue;
-                const top = pile[pile.length - 1];
-                if (top.faceUp) {
-                    add({ kind: 'tableau', index: i }, 1, { kind: 'foundation', suit: top.suit }, '把 ' + cardText(top) + ' 移到收牌区', 100);
-                }
-                // 牌阵内部的整段移动：优先「能翻出暗牌」的走法
-                for (let start = pile.length - 1; start >= 0; start--) {
-                    if (!pile[start].faceUp)
-                        break;
-                    const count = pile.length - start;
-                    const head = pile[start];
-                    const reveals = start > 0 && !pile[start - 1].faceUp;
-                    for (let t = 0; t < 7; t++) {
-                        if (t === i)
-                            continue;
-                        const dstEmpty = this.tableau[t].length === 0;
-                        if (!this.canMove({ kind: 'tableau', index: i }, count, { kind: 'tableau', index: t }))
-                            continue;
-                        if (dstEmpty && count === pile.length)
-                            continue; // 整列平移到空列毫无意义
-                        const score = reveals ? 80 : dstEmpty ? 55 : 10;
-                        const text = '把 ' + cardText(head) + ' 连同下面 ' + (count - 1) + ' 张移到第 ' + (t + 1) + ' 列';
-                        add({ kind: 'tableau', index: i }, count, { kind: 'tableau', index: t }, count > 1 ? text : '把 ' + cardText(head) + ' 移到第 ' + (t + 1) + ' 列', score);
-                    }
-                }
-            }
-            if (this.stock.length || this.waste.length) {
-                candidates.push({
-                    from: { kind: 'stock' }, count: 0, to: { kind: 'stock' },
-                    text: this.stock.length ? '翻开牌库里的牌' : '回收废牌堆，重新翻牌',
-                    score: this.stock.length ? 20 : 5,
-                });
-            }
-            if (!candidates.length)
-                return null;
-            candidates.sort((a, b) => b.score - a.score);
-            const best = candidates[0];
-            return { from: best.from, count: best.count, to: best.to, text: best.text };
-        }
+        /* 提示已统一由求解器的「玩家视角」推荐（Solver.recommendVisible）提供；
+           引擎不再维护第二套启发式提示，避免两套建议口径不一致。 */
         /* ---- 自动完成 ---- */
         /** 能否自动完成：牌库清空、全明，**且真的能把剩下的牌逐张收完**。
             废牌堆可以非空：autoFinishStep 会从废牌堆顶继续收牌。

@@ -49,7 +49,7 @@ interface SolverOpts {
   timeLimit?: number;
   /** 只判断「还有没有得走」，不做搜索 */
   quick?: boolean;
-  /** 本轮提示已经走过的状态，推荐时避免回到这些状态；不影响完整搜索判定 */
+  /** 分析时本轮已经分析过的状态，推荐时避免回到这些状态；不影响完整搜索判定 */
   avoidSuggestionStates?: Set<string>;
 }
 
@@ -101,7 +101,6 @@ interface EngineView {
   const SUIT_ORDER: Suit[] = ['S', 'H', 'D', 'C'];
   const SUIT_NAME: Record<Suit, string> = { S: '黑桃', H: '红桃', D: '方块', C: '梅花' };
   const RANK_NAME = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
-  const COLOR_NAME = (s: Suit): string => (s === 'H' || s === 'D' ? '红色' : '黑色');
 
   const suitOf = (i: number): Suit => SUIT_ORDER[Math.floor(i / 13)];
   /** 花色在 found[] 数组里的下标（found 是 number[]，不能用 Suit 字符串直接索引） */
@@ -126,15 +125,10 @@ interface EngineView {
     return rankOf(top) === rankOf(head) + 1 && isRedIdx(top) !== isRedIdx(head);
   }
 
-  /** 还有没有没翻开的暗牌（诊断与剪枝用） */
-  function hasHidden(st: SState): boolean {
-    for (let i = 0; i < 7; i++) for (let j = 0; j < st.up[i].length; j++) if (!st.up[i][j]) return true;
-    return false;
-  }
-
-
-  /** 生成全部合法走法（不含「回收废牌堆」之外的无效循环） */
-  function moves(st: SState, pass: PassCount): SMove[] {    const out: SMove[] = [];
+  /** 生成全部合法走法（不含「回收废牌堆」之外的无效循环）。
+      pass 仅保留在签名里兼容旧调用：draw 走法只生成一条，实际翻几张由 applyMove 按 pass 决定。 */
+  function moves(st: SState, _pass: PassCount): SMove[] {
+    const out: SMove[] = [];
     const wasteTop = st.waste.length ? st.waste[st.waste.length - 1] : -1;
 
     // 收牌区走法优先（引擎允许从收牌区移回牌阵，所以送进收牌区不会锁死）
@@ -303,15 +297,21 @@ interface EngineView {
       + '#' + st.stock.join('-') + '#' + st.waste.join('-');
   }
 
-  /** 走法排序：先收牌、再翻暗牌、再普通移动，最后才翻牌（让 DFS 更快撞到胜利） */
+  /** 走法排序：先收牌、再翻暗牌、普通移动与翻牌，最后才考虑收牌区拉回。
+      f2t（从收牌区拉回牌阵）只在「牌库已翻空、下一步只能回收」时才优先于回收：
+      牌库里还有没见过的牌时先翻牌（draw=10）；还有牌可翻时就把 f2t 排到前面，
+      会让 DFS 在「收牌→拉回→再收」的长路径上打转——旧顺序（f2t=20）找到的路线
+      平均两千多步、几百次 f2t。放到 draw(10) 之后、牌库翻空后的回收(5)之前（f2t=9）后：
+      路线缩到几百步、f2t 只剩十几次，找到的胜局数没有下降（翻一张还更多，实测见 README）。
+      这里只改探索顺序，不删任何合法走法，因此不影响死局证明的完备性。 */
   function orderMoves(list: SMove[], st: SState): SMove[] {
     const score = (m: SMove): number => {
       switch (m.kind) {
         case 't2f': case 'w2f': return 100;
         case 't2t': return m.reveals ? 80 : 40;
         case 'w2t': return 60;
-        case 'f2t': return 20;
         case 'draw': return st.stock.length ? 10 : 5;
+        case 'f2t': return 9;
       }
     };
     return list.slice().sort((a, b) => score(b) - score(a));

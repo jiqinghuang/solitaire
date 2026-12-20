@@ -216,9 +216,9 @@ const documentStub: any = {
       for (const n of [tableauEl, wasteEl, ...Object.values(foundEls)]) out.push(...n.querySelectorAll('.selected'));
       return out;
     }
-    if (sel === '.drop-ok' || sel === '.hint-src, .hint-dst') {
+    if (sel === '.drop-ok' || sel === '.hint-src, .hint-dst' || sel === '.hint-src, .hint-dst, .hint-src-card') {
       const out: StubEl[] = [];
-      for (const n of [tableauEl, wasteEl, ...Object.values(foundEls)]) out.push(...n.querySelectorAll(sel));
+      for (const n of [stockEl, tableauEl, wasteEl, ...Object.values(foundEls)]) out.push(...n.querySelectorAll(sel));
       return out;
     }
     if (sel === '.win-banner, .bouncing' || sel === '.win-banner, .bouncing, .win-train') {
@@ -275,13 +275,6 @@ run(documentStub, windowStub, SOL, require, __dirname, globalAny.getComputedStyl
 const U: any = globalAny.__sui;
 
 /* ---------- 辅助 ---------- */
-function cardEls(): StubEl[] {
-  const out: StubEl[] = [];
-  for (const col of tableauEl.children) out.push(...col.querySelectorAll('.card'));
-  out.push(...wasteEl.querySelectorAll('.card'));
-  for (const f of Object.values(foundEls)) out.push(...f.querySelectorAll('.card'));
-  return out;
-}
 function colEl(i: number): StubEl { return tableauEl.children[i]; }
 function colCards(i: number): StubEl[] { return colEl(i)?.querySelectorAll('.card') ?? []; }
 function colCard(i: number, k: number): StubEl { return colCards(i)[k]; }
@@ -649,11 +642,15 @@ section('U17 「分析局面」给出结论与原因', () => {
   }));
   U.clearPanel();
   pendingTimers.clear();
+  toastEl.hidden = false;
+  toastEl.textContent = '正在分析局面…';
   U.analyzeNow();
   ok(tableEl.querySelectorAll('.info-banner').length === 0, '分析先不阻塞：面板不会立刻同步弹出');
   drainAnalysis();
   const panels = tableEl.querySelectorAll('.info-banner');
   ok(panels.length === 1, '分析完成后弹出面板');
+  ok((toastEl as any).hidden === true && toastEl.textContent === '正在分析局面…',
+    '结果返回后撤掉「正在分析局面…」进度 toast（回归：以前会在结果面板下残留 6 秒）');
   const h = panels[0].querySelector('h3');
   ok(!!h && h.textContent.includes('还能赢'), '可胜局面判为「还能赢」（实际：' + (h ? h.textContent : '') + '）');
   ok(panels[0].querySelectorAll('li').length > 0, '附带原因说明');
@@ -918,6 +915,42 @@ section('U24 可逆循环：提示不左右倒牌，死局检查给出警示', (
   U.clearPanel();
   U.newGame();
   pendingTimers.clear();
+});
+
+section('U25 提示高亮：整组来源逐张标记、暗牌不标，目标带 hint-dst（回归）', () => {
+  // ♠7♥6 是第 1 列顶部的两连牌组，可以整组移到第 2 列的 ♦8 上（同时翻开下面的暗牌）。
+  U.setEngine(SOL.Solitaire.planted({
+    tableau: [[['H', 13, false], ['S', 7, true], ['H', 6, true]], [['D', 8, true]], [], [], [], [], []],
+  }));
+  pendingTimers.clear();
+  toastEl.textContent = '';
+  btnHint.fire('click', {});
+  ok(toastEl.textContent.includes('连同下面 1 张'), '提示建议整组移动两张牌（实际：' + toastEl.textContent + '）');
+  const cards = colCards(0);
+  ok(cards.length === 3 && !cards[0].classList.contains('hint-src-card'), '暗牌不会被标记为可移动来源');
+  ok(cards[1].classList.contains('hint-src-card') && cards[2].classList.contains('hint-src-card'),
+    '整组要移动的两张牌都被标记 .hint-src-card（回归：以前只点亮最后一张）');
+  ok(colEl(0).classList.contains('hint-src') && colEl(1).classList.contains('hint-dst'), '来源/目标容器仍带提示 class');
+
+  keydown('Escape');
+  ok(cards.every((c: any) => !c.classList.contains('hint-src-card')), '关闭提示会清除牌上的高亮标记');
+  ok(!colEl(0).classList.contains('hint-src') && !colEl(1).classList.contains('hint-dst'), '关闭提示会清除容器高亮');
+  pendingTimers.clear();
+  U.newGame();
+});
+
+section('U26 非空目标的高亮描边画在牌面之上（CSS 回归）', () => {
+  // 容器/占位槽上的 inset 阴影会被不透明的 .card 子元素盖住，真实浏览器里几乎不可见。
+  // 这里锁定修复方案：拖放目标与提示目标都必须给「顶牌」加外阴影，来源整组用 .hint-src-card。
+  const css = fs.readFileSync(__dirname + '/../style.css', 'utf8');
+  const outerRingOn = (selector: string): boolean => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(escaped + '\\s*\\{[^}]*box-shadow:\\s*0 0 0 3px').test(css);
+  };
+  ok(outerRingOn('.drop-ok > .card:last-child'), '拖动落点：非空目标给顶牌加外侧描边');
+  ok(outerRingOn('.hint-dst > .card:last-child'), '提示目标：非空目标给顶牌加外侧描边');
+  ok(outerRingOn('.hint-src .card.hint-src-card'), '提示来源：整组牌用 .hint-src-card 外侧描边');
+  ok(!/\.card\s*\{[^}]*will-change:\s*transform/.test(css), '静态牌不再全部提升为合成层（will-change 只留给真正动画的牌）');
 });
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

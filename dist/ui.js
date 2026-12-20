@@ -19,6 +19,16 @@ const suitLabel = Solitaire.suitLabel;
 const sameLocation = Solitaire.sameLocation;
 const $ = (s) => document.querySelector(s);
 const $$ = (s, root) => (root ?? document).querySelectorAll(s);
+/** 资源版本：由 scripts/stamp-assets.js 按文件内容哈希写入 index.html 的 meta。
+    用于给 Worker 及其 importScripts 的 URL 带上版本号，避免旧缓存与新脚本混用。 */
+const assetVersion = (() => {
+    try {
+        return $('meta[name="asset-version"]')?.getAttribute?.('content') ?? '';
+    }
+    catch {
+        return '';
+    }
+})();
 /* ---- 花色图形：纯内联 SVG，currentColor 上色，零字体/图片 ----
    四种花色轮廓刻意拉开差异（尖顶黑桃 vs 三叶梅花、尖角方块 vs 圆弧红桃）
    并配四种可区分的墨色/红色，让「红黑交替」规则一眼可判。 */
@@ -134,7 +144,8 @@ let analysisSeq = 0;
 /** 分析用 Web Worker；浏览器不支持或 file:// 禁止时回退同步搜索。 */
 let analysisWorker = null;
 let hintTimer = null;
-/** 提示/分析走过的局面；用于阻断 A→B→A 这类提示循环。 */
+/** 分析过的局面；后续有限前瞻建议会避开这些状态。
+    「提示」按钮另用下面的 hintVisibleVisited（玩家视角）防止来回倒牌循环。 */
 let hintVisited = new Set();
 let lastHintKey = null;
 /** 玩家视角提示走过的可见局面（不含暗牌身份，避免提示偷看暗牌）。 */
@@ -727,8 +738,8 @@ function clearHint() {
         clearTimeout(hintTimer);
         hintTimer = null;
     }
-    for (const n of $$('.hint-src, .hint-dst'))
-        n.classList.remove('hint-src', 'hint-dst');
+    for (const n of $$('.hint-src, .hint-dst, .hint-src-card'))
+        n.classList.remove('hint-src', 'hint-dst', 'hint-src-card');
 }
 /** 求解器的有限前瞻建议 → UI 可直接高亮的来源/目标。
     这一步只做坐标转换，不改变牌局。 */
@@ -768,7 +779,9 @@ function hintFromSuggestion(st, suggestion) {
             return null;
     }
 }
-/** 统一呈现一条高亮提示：文字 toast + 来源/目标青色描边。 */
+/** 统一呈现一条高亮提示：文字 toast + 来源/目标青色描边。
+    来源若是整组移动的牌，组内每张都标 .hint-src-card；
+    目标已有牌时由 CSS 把描边画到目标顶牌外侧（画在容器上的 inset 会被牌面盖住）。 */
 function showHintObject(h) {
     clearHint();
     toast(h.text, 2600);
@@ -778,6 +791,10 @@ function showHintObject(h) {
                 : h.from.kind === 'waste' ? $('#waste') : null;
     if (srcHost)
         srcHost.classList.add('hint-src');
+    if (h.from.kind !== 'stock') {
+        for (const ce of topCardsOf(h.from, Math.max(1, h.count)))
+            ce.classList.add('hint-src-card');
+    }
     const dstHost = h.to.kind === 'stock' ? $('#stock')
         : h.to.kind === 'tableau' ? tableauEl().children[h.to.index]
             : h.to.kind === 'foundation' ? $('#found' + h.to.suit)
@@ -1254,8 +1271,9 @@ function checkDeath() {
     }
 }
 /** 底栏按钮 / 菜单「分析局面」：跑求解器，给出可胜 / 死局 / 搜不出来 三态。
-    求解是同步 CPU 密集任务，直接跑会卡死界面（拖牌、按钮全部无响应）。
-    所以先把「正在分析」画出来（requestAnimationFrame 等一帧），再跑完整搜索；
+    求解是 CPU 密集任务，直接跑会卡死界面（拖牌、按钮全部无响应）。
+    因此优先放进 Web Worker，并先让「正在分析」上屏；只有 Worker 不可用时
+    （如 file:// 限制）才在下一帧回退到主线程同步搜索。
     若完整搜索没能证明输赢，求解器仍会用有限前瞻给出一条可执行建议。 */
 function analyzeNow() {
     if (engine.phase === 'won') {
@@ -1275,6 +1293,8 @@ function analyzeNow() {
         // 分析期间可能已经撤销/开新局，或又点了一次分析：结果作废，不能弹出误导面板
         if (generation !== gameGeneration || seq !== analysisSeq)
             return;
+        // 「正在分析局面…」的进度提示只属于进行中的分析；结果出来就撤掉，不能留在面板下面误导玩家。
+        hideToast();
         const head = rep.verdict === 'win' ? '这局还能赢'
             : rep.verdict === 'dead' ? '这局已经死局'
                 : '暂时无法确定输赢';
@@ -1313,7 +1333,9 @@ function analyzeNow() {
             return false;
         let w;
         try {
-            w = new Worker('dist/solver-worker.js');
+            // 带上资产版本号，保证新页面不会从缓存里捡到旧 Worker。
+            const url = 'dist/solver-worker.js' + (assetVersion ? '?v=' + encodeURIComponent(assetVersion) : '');
+            w = new Worker(url);
         }
         catch {
             return false;

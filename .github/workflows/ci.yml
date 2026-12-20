@@ -4,9 +4,14 @@ on:
   push:
   pull_request:
 
+# 默认只读；只有 deploy job 额外获得 Pages 发布权限。
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,18 +28,45 @@ jobs:
 
       # dist 是随仓库提交的编译产物（index.html 直接加载它，仓库克隆下来双击就能玩）。
       # 代价是改了 src 忘记 build 时仓库会与源码脱节，所以这里做一次强校验：
-      # 重新编译后与提交内容必须逐字节一致，否则失败并给出可读的修复指引。
-      - name: dist 与 src 同步校验
+      # 重新编译后 dist/ 与自动打标后的 index.html 必须和提交内容逐字节一致，否则失败并给出可读的修复指引。
+      - name: dist 与 src 同步校验（含资源版本号）
         run: |
           # 先清空 dist 再编译，避免删除/改名源码后遗留的孤儿产物让校验误通过。
           rm -rf dist
           npm run build
-          git add -A dist
+          git add -A dist index.html
           if ! git diff --cached --quiet; then
-            echo "::error::dist/ 与 src/ 不同步——你改了源码但忘了提交编译产物。"
-            echo "本地执行：npm run build && git add dist && git commit"
+            echo "::error::dist/ 或 index.html 与 src/ 不同步——你改了源码但忘了提交编译产物/资源版本号。"
+            echo "本地执行：npm run build && git add dist index.html && git commit"
             echo "----- 差异摘要 -----"
             git diff --cached --stat
             exit 1
           fi
-          echo "dist/ 与 src/ 一致。"
+          echo "dist/、index.html 与 src/ 一致。"
+
+  # 只有 verify 全绿、且是 push 到 main 才发布；任何测试失败都不会上线。
+  # 一次性配置：仓库 Settings → Pages → Build and deployment → Source 选「GitHub Actions」。
+  # 发布目录只拷贝运行时真正需要的文件，测试产物（test/uitest/palette/layout）不部署。
+  deploy:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 准备发布目录（仅运行时文件）
+        run: |
+          mkdir -p _site/dist
+          cp index.html style.css _site/
+          cp dist/engine.js dist/solver.js dist/solver-worker.js dist/ui.js _site/dist/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

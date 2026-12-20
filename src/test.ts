@@ -250,30 +250,7 @@ section('7 计时', () => {
   ok(immediateWin.phase === 'won' && immediateWin.elapsed() === 5, '首次操作即获胜时建立计时起止点并正常冻结');
 });
 
-/* ---------- [8] 提示 ---------- */
-section('8 提示', () => {
-  const e = EngineCtor.planted({
-    foundations: { S: [['S', 1], ['S', 2]] },
-    tableau: [[['S', 3, true]], [['C', 4, false], ['H', 5, true]], []],
-  });
-  const h = e.hint();
-  ok(h !== null, '存在合法走法时能给出提示');
-  ok(h!.to.kind === 'foundation', '优先推荐送进收牌区');
-  ok(h!.text.length > 0, '提示带可读文案');
-
-  const none = EngineCtor.planted({ tableau: [[['S', 2, true]], [['H', 2, true]]] });
-  ok(none.hint() === null, '无路可走时提示为 null');
-
-  // 能翻出暗牌的走法优先于普通走法
-  const reveal = EngineCtor.planted({
-    tableau: [[['D', 9, false], ['S', 8, true]], [['H', 9, true]], [['D', 2, true]], []],
-  });
-  const hh = reveal.hint();
-  ok(hh !== null && hh!.from.kind === 'tableau', '推荐移动牌阵内的牌');
-  ok(hh!.text.includes('第 2 列'), '推荐能把暗牌翻出来的走法');
-});
-
-/* ---------- [9] 自动完成 ---------- */
+/* ---------- [8] 自动完成 ---------- */
 section('9 自动完成', () => {
   const ready = EngineCtor.planted({
     // 四张 K 分放四列，才能逐张送进各自花色的收牌区
@@ -767,10 +744,11 @@ section('21 可逆左右倒牌不会形成无限建议循环', () => {
 });
 
 section('22 搜索不再被 600 层截断，能给出可验证的长胜利路线', () => {
-  const e = new EngineCtor(lcg(2), () => 0, 1);
+  // 种子 4：新走法排序下仍需要 967 步的长路线（旧版 600 层深度上限会在找到它之前放弃）。
+  const e = new EngineCtor(lcg(4), () => 0, 1);
   const rep = V.analyze(V.fromEngine(e), 1, { nodeLimit: 200000, timeLimit: 2000 });
-  ok(rep.verdict === 'win', '固定种子 2 判为 win（实际：' + rep.verdict + '）');
-  ok(rep.nodes > 601, '搜索节点数超过旧版 601 层截断（实际：' + rep.nodes + '）');
+  ok(rep.verdict === 'win', '固定种子 4 判为 win（实际：' + rep.verdict + '）');
+  ok(rep.nodes > 601, '搜索展开的节点数超过旧版 601 层截断（实际：' + rep.nodes + '）');
   ok(Array.isArray(rep.winningLine) && rep.winningLine.length > 601,
     '给出超过旧深度的完整路线（实际：' + (rep.winningLine?.length ?? 0) + ' 步）');
   let engineOK = true;
@@ -836,19 +814,24 @@ section('26 牌阵列置换视为同一搜索状态', () => {
     '交换两列后的状态 key 相同，减少对称状态搜索');
 });
 
-section('27 分析 Worker 能加载 solver 并返回报告', () => {
+section('27 分析 Worker 能加载 solver 并返回报告；资产版本号会传给 importScripts', () => {
   const fs = require('fs') as any;
   const vm = require('vm') as any;
   const source = fs.readFileSync(__dirname + '/solver-worker.js', 'utf8');
-  let out: any = null;
-  const ctx: any = {
-    Set, console,
-    postMessage: (m: any): void => { out = m; },
+  const loadWorker = (location?: any): any => {
+    const out: any = { imported: [] as string[], messages: [] as any[], ctx: null as any };
+    const ctx: any = {
+      Set, console,
+      postMessage: (m: any): void => { out.messages.push(m); },
+    };
+    if (location !== undefined) ctx.location = location;
+    ctx.self = ctx;
+    ctx.importScripts = (url: string): void => { out.imported.push(url); ctx.SolitaireSolver = V; };
+    vm.createContext(ctx);
+    vm.runInContext(source, ctx);
+    out.ctx = ctx;
+    return out;
   };
-  ctx.self = ctx;
-  ctx.importScripts = (): void => { ctx.SolitaireSolver = V; };
-  vm.createContext(ctx);
-  vm.runInContext(source, ctx);
 
   const F = (s: Suit, n: number): CardSpec[] =>
     Array.from({ length: n }, (_, i) => [s, i + 1] as CardSpec);
@@ -856,9 +839,20 @@ section('27 分析 Worker 能加载 solver 并返回报告', () => {
     foundations: { S: F('S', 12), H: F('H', 13), D: F('D', 13), C: F('C', 13) },
     tableau: [[['S', 13]]],
   });
-  ctx.onmessage({ data: { id: 7, st: V.fromEngine(e), pass: 1, opts: { nodeLimit: 20000, timeLimit: 1000 } } });
+
+  // 页面用 dist/solver-worker.js?v=<hash> 创建 Worker 时，location.search 原样转发给 solver.js，
+  // 这样 worker 与 solver 不会被浏览器各自缓存成不同版本。
+  const versioned = loadWorker({ search: '?v=abc12345' });
+  ok(versioned.imported.length === 1 && versioned.imported[0] === 'solver.js?v=abc12345',
+    'Worker 把 ?v= 版本号转发给 importScripts（实际：' + versioned.imported.join(',') + '）');
+  versioned.ctx.onmessage({ data: { id: 7, st: V.fromEngine(e), pass: 1, opts: { nodeLimit: 20000, timeLimit: 1000 } } });
+  const out = versioned.messages[0];
   ok(out?.id === 7 && out?.report?.verdict === 'win' && out?.report?.winningLine?.length === 1,
     'Worker 脚本能执行 analyze 并回传胜利路线');
+
+  // 没有 location（Node VM / 旧环境）时保持原有裸文件名。
+  const plain = loadWorker();
+  ok(plain.imported.length === 1 && plain.imported[0] === 'solver.js', '无版本号时 importScripts 仍加载 solver.js');
 });
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);
